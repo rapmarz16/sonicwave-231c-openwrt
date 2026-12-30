@@ -1,0 +1,507 @@
+diff --git a/package/boot/uboot-tools/uboot-envtools/files/ipq40xx b/package/boot/uboot-tools/uboot-envtools/files/ipq40xx
+index fc0ac33..1878be6 100644
+--- a/package/boot/uboot-tools/uboot-envtools/files/ipq40xx
++++ b/package/boot/uboot-tools/uboot-envtools/files/ipq40xx
+@@ -58,6 +58,9 @@ linksys,whw03)
+ linksys,whw03v2)
+ 	ubootenv_add_uci_config "/dev/mtd6" "0x0" "0x80000" "0x20000"
+ 	;;
++sonicwall,sonicwave-231c)
++	ubootenv_add_uci_config "/dev/mtd5" "0x0" "0x40000" "0x20000"
++	;;
+ zyxel,nbg6617)
+ 	ubootenv_add_uci_config "/dev/mtd6" "0x0" "0x10000" "0x10000"
+ 	;;
+diff --git a/target/linux/ipq40xx/base-files/etc/board.d/02_network b/target/linux/ipq40xx/base-files/etc/board.d/02_network
+index 7e8eea3..ea0bde0 100644
+--- a/target/linux/ipq40xx/base-files/etc/board.d/02_network
++++ b/target/linux/ipq40xx/base-files/etc/board.d/02_network
+@@ -67,6 +67,7 @@ ipq40xx_setup_interfaces()
+ 	mikrotik,sxtsq-5-ac|\
+ 	netgear,ex6100v2|\
+ 	netgear,ex6150v2|\
++	sonicwall,sonicwave-231c|\
+ 	zte,mf282plus)
+ 		ucidef_set_interface_lan "lan"
+ 		;;
+diff --git a/target/linux/ipq40xx/base-files/etc/hotplug.d/ieee80211/20-sonicwave-radio-names b/target/linux/ipq40xx/base-files/etc/hotplug.d/ieee80211/20-sonicwave-radio-names
+new file mode 100644
+index 0000000..44c737f
+--- /dev/null
++++ b/target/linux/ipq40xx/base-files/etc/hotplug.d/ieee80211/20-sonicwave-radio-names
+@@ -0,0 +1,42 @@
++#!/bin/sh
++
++# SonicWave 231c: name the radios by what they are for instead of radio0-2.
++# Runs after 10-wifi-detect. Only renames sections still called radioN.
++
++[ "${ACTION}" = "add" ] || exit 0
++
++. /lib/functions/system.sh
++
++[ "$(board_name)" = "sonicwall,sonicwave-231c" ] || exit 0
++
++UCI="uci -q -c ${WIFI_CONFIG_DIR:-/etc/config} -t ${WIFI_DELTA_DIR:-/tmp/.uci}"
++RENAMED=
++
++name_radio() {
++	local match="$1" new="$2" old iface
++
++	$UCI get "wireless.$new" >/dev/null && return
++
++	old=$($UCI show wireless | grep -E "^wireless\.radio[0-9]+\.path=.*$match" |
++		head -n 1 | cut -d. -f2)
++	[ -n "$old" ] || return
++
++	$UCI rename "wireless.$old=$new"
++	for iface in $($UCI show wireless | grep "\.device='$old'\$" | cut -d. -f2); do
++		$UCI set "wireless.$iface.device=$new"
++	done
++	$UCI get "wireless.default_$old" >/dev/null &&
++		$UCI rename "wireless.default_$old=default_$new"
++	RENAMED=1
++}
++
++name_radio 'soc/a000000\.wifi' wifi_2g
++name_radio 'soc/a800000\.wifi' wifi_5g
++name_radio 'soc/40000000\.pcie/' extra_radio
++
++[ -n "$RENAMED" ] && {
++	$UCI commit wireless
++	[ -n "$WIFI_CONFIG_DIR" ] || ubus call network reload
++}
++
++exit 0
+diff --git a/target/linux/ipq40xx/base-files/lib/upgrade/platform.sh b/target/linux/ipq40xx/base-files/lib/upgrade/platform.sh
+index 28e11d9..0ddb1fe 100644
+--- a/target/linux/ipq40xx/base-files/lib/upgrade/platform.sh
++++ b/target/linux/ipq40xx/base-files/lib/upgrade/platform.sh
+@@ -222,6 +222,9 @@ platform_do_upgrade() {
+ 		PART_NAME="inactive"
+ 		platform_do_upgrade_dualboot_datachk "$1"
+ 		;;
++	sonicwall,sonicwave-231c)
++		nand_do_upgrade "$1"
++		;;
+ 	sony,ncp-hg100-cellular)
+ 		sony_emmc_do_upgrade "$1"
+ 		;;
+diff --git a/target/linux/ipq40xx/files-6.12/arch/arm/boot/dts/qcom/qcom-ipq4029-sonicwave-231c.dts b/target/linux/ipq40xx/files-6.12/arch/arm/boot/dts/qcom/qcom-ipq4029-sonicwave-231c.dts
+new file mode 100644
+index 0000000..bed1a0b
+--- /dev/null
++++ b/target/linux/ipq40xx/files-6.12/arch/arm/boot/dts/qcom/qcom-ipq4029-sonicwave-231c.dts
+@@ -0,0 +1,390 @@
++// SPDX-License-Identifier: GPL-2.0-only OR MIT
++
++#include "qcom-ipq4019.dtsi"
++#include <dt-bindings/gpio/gpio.h>
++#include <dt-bindings/input/input.h>
++#include <dt-bindings/leds/common.h>
++#include <dt-bindings/soc/qcom,tcsr.h>
++
++/ {
++	model = "SonicWall SonicWave 231c";
++	compatible = "sonicwall,sonicwave-231c";
++
++	aliases {
++		serial0 = &blsp1_uart1;
++		ethernet0 = &gmac;
++	};
++
++	chosen {
++		stdout-path = "serial0:115200n8";
++		/* Ignore any partition table passed in by the stock U-Boot */
++		bootargs-append = " console=ttyMSM0,115200n8 mtdparts=";
++	};
++
++	memory {
++		device_type = "memory";
++		reg = <0x80000000 0x20000000>;
++	};
++
++	soc {
++		ess_tcsr@1953000 {
++			compatible = "qcom,tcsr";
++			reg = <0x1953000 0x1000>;
++			qcom,ess-interface-select = <TCSR_ESS_PSGMII_RGMII5>;
++		};
++
++		tcsr@1949000 {
++			compatible = "qcom,tcsr";
++			reg = <0x1949000 0x100>;
++			qcom,wifi_glb_cfg = <TCSR_WIFI_GLB_CFG>;
++		};
++
++		tcsr@1957000 {
++			compatible = "qcom,tcsr";
++			reg = <0x1957000 0x100>;
++			qcom,wifi_noc_memtype_m0_m2 = <TCSR_WIFI_NOC_MEMTYPE_M0_M2>;
++		};
++	};
++
++	keys {
++		compatible = "gpio-keys";
++
++		reset {
++			label = "reset";
++			gpios = <&tlmm 18 GPIO_ACTIVE_LOW>;
++			linux,code = <KEY_RESTART>;
++		};
++	};
++
++	leds {
++		compatible = "gpio-leds";
++
++		wlan2g {
++			function = LED_FUNCTION_WLAN_2GHZ;
++			color = <LED_COLOR_ID_GREEN>;
++			gpios = <&tlmm 4 GPIO_ACTIVE_LOW>;
++		};
++
++		wlan5g {
++			function = LED_FUNCTION_WLAN_5GHZ;
++			color = <LED_COLOR_ID_GREEN>;
++			gpios = <&tlmm 5 GPIO_ACTIVE_LOW>;
++		};
++	};
++
++	/*
++	 * TODO:
++	 *  - BLE on blsp1_uart2
++	 */
++};
++
++&watchdog {
++	status = "okay";
++};
++
++&prng {
++	status = "okay";
++};
++
++&crypto {
++	status = "okay";
++};
++
++&blsp_dma {
++	status = "okay";
++};
++
++&cryptobam {
++	status = "okay";
++};
++
++/* Console. Pinmux is left as set up by U-Boot. */
++&blsp1_uart1 {
++	status = "okay";
++};
++
++&tlmm {
++	mdio_pins: mdio_pinmux {
++		mux_1 {
++			pins = "gpio6";
++			function = "mdio";
++			bias-pull-up;
++		};
++
++		mux_2 {
++			pins = "gpio7";
++			function = "mdc";
++			bias-pull-up;
++		};
++	};
++
++	/*
++	 * U-Boot leaves this line driven high, which keeps the QCA9887 link
++	 * down. CLKREQ# is active low and driven by the radio.
++	 */
++	pcie-clkreq-hog {
++		gpio-hog;
++		gpios = <39 GPIO_ACTIVE_LOW>;
++		input;
++		line-name = "pcie-clkreq";
++	};
++
++	nand_pins: nand_pins {
++		pullups {
++			pins = "gpio53", "gpio58", "gpio59";
++			function = "qpic";
++			bias-pull-up;
++		};
++
++		pulldowns {
++			pins = "gpio54", "gpio55", "gpio56",
++				"gpio57", "gpio60", "gpio61",
++				"gpio62", "gpio63", "gpio64",
++				"gpio65", "gpio66", "gpio67",
++				"gpio68", "gpio69";
++			function = "qpic";
++			bias-pull-down;
++		};
++	};
++};
++
++&qpic_bam {
++	status = "okay";
++};
++
++/*
++ * Do not extend "ubi" into 0:config or 0:data. U-Boot erases 0:config when
++ * reset is held at power-on, and the stock safemode image erases 0:config
++ * and 0:data on boot if it cannot attach them as UBI.
++ */
++&nand {
++	pinctrl-0 = <&nand_pins>;
++	pinctrl-names = "default";
++	status = "okay";
++
++	nand@0 {
++		partitions {
++			compatible = "fixed-partitions";
++			#address-cells = <1>;
++			#size-cells = <1>;
++
++			partition@0 {
++				label = "0:SBL1";
++				reg = <0x00000000 0x00080000>;
++				read-only;
++			};
++
++			partition@80000 {
++				label = "0:MIBIB";
++				reg = <0x00080000 0x00080000>;
++				read-only;
++			};
++
++			partition@100000 {
++				label = "0:QSEE";
++				reg = <0x00100000 0x00080000>;
++				read-only;
++			};
++
++			partition@180000 {
++				label = "0:CDT";
++				reg = <0x00180000 0x00080000>;
++				read-only;
++			};
++
++			partition@200000 {
++				label = "0:APPSBL";
++				reg = <0x00200000 0x00200000>;
++				read-only;
++			};
++
++			partition@400000 {
++				label = "0:APPSBLENV";
++				reg = <0x00400000 0x00080000>;
++			};
++
++			partition@480000 {
++				label = "0:sysinfo";
++				reg = <0x00480000 0x00040000>;
++				read-only;
++
++				nvmem-layout {
++					compatible = "fixed-layout";
++					#address-cells = <1>;
++					#size-cells = <1>;
++
++					macaddr_sysinfo_50: macaddr@50 {
++						compatible = "mac-base";
++						reg = <0x50 0x6>;
++						#nvmem-cell-cells = <1>;
++					};
++				};
++			};
++
++			partition@4c0000 {
++				label = "0:ART";
++				reg = <0x004c0000 0x00040000>;
++				read-only;
++
++				nvmem-layout {
++					compatible = "fixed-layout";
++					#address-cells = <1>;
++					#size-cells = <1>;
++
++					precal_art_1000: precal@1000 {
++						reg = <0x1000 0x2f20>;
++					};
++
++					precal_art_5000: precal@5000 {
++						reg = <0x5000 0x2f20>;
++					};
++
++					cal_art_9000: cal@9000 {
++						reg = <0x9000 0x844>;
++					};
++				};
++			};
++
++			partition@500000 {
++				label = "0:log";
++				reg = <0x00500000 0x00100000>;
++				read-only;
++			};
++
++			partition@600000 {
++				label = "0:safemode";
++				reg = <0x00600000 0x00a00000>;
++				read-only;
++			};
++
++			/* These two replace the stock "0:firmware" partition */
++			partition@1000000 {
++				label = "kernel";
++				reg = <0x01000000 0x00800000>;
++			};
++
++			partition@1800000 {
++				label = "ubi";
++				reg = <0x01800000 0x03800000>;
++			};
++
++			partition@5000000 {
++				label = "0:config";
++				reg = <0x05000000 0x01400000>;
++				read-only;
++			};
++
++			partition@6400000 {
++				label = "0:data";
++				reg = <0x06400000 0x09c00000>;
++				read-only;
++			};
++		};
++	};
++};
++
++&mdio {
++	status = "okay";
++	pinctrl-0 = <&mdio_pins>;
++	pinctrl-names = "default";
++
++	ar8035: ethernet-phy@1 {
++		reg = <1>;
++	};
++
++	ethernet-phy-package@0 {
++		status = "disabled";
++	};
++};
++
++&gmac {
++	status = "okay";
++	nvmem-cells = <&macaddr_sysinfo_50 0>;
++	nvmem-cell-names = "mac-address";
++};
++
++&switch {
++	status = "okay";
++
++	/delete-property/ psgmii-ethphy;
++};
++
++&swport5 {
++	status = "okay";
++
++	label = "lan";
++	phy-handle = <&ar8035>;
++	phy-mode = "rgmii-id";
++};
++
++&ethphy0 {
++	status = "disabled";
++};
++
++&ethphy1 {
++	status = "disabled";
++};
++
++&ethphy2 {
++	status = "disabled";
++};
++
++&ethphy3 {
++	status = "disabled";
++};
++
++&ethphy4 {
++	status = "disabled";
++};
++
++&psgmiiphy {
++	status = "disabled";
++};
++
++&pcie0 {
++	status = "okay";
++	perst-gpios = <&tlmm 38 GPIO_ACTIVE_LOW>;
++	wake-gpios = <&tlmm 50 GPIO_ACTIVE_LOW>;
++};
++
++/* QCA9887. Its calibration data only holds a placeholder MAC address. */
++&pcie_bridge0 {
++	wifi@0,0 {
++		compatible = "qcom,ath10k";
++		reg = <0x00010000 0 0 0 0>;
++		nvmem-cells = <&cal_art_9000>, <&macaddr_sysinfo_50 1>;
++		nvmem-cell-names = "calibration", "mac-address";
++	};
++};
++
++&usb2 {
++	status = "okay";
++};
++
++&usb2_hs_phy {
++	status = "okay";
++};
++
++&usb3 {
++	status = "okay";
++};
++
++&usb3_hs_phy {
++	status = "okay";
++};
++
++&usb3_ss_phy {
++	status = "okay";
++};
++
++&wifi0 {
++	status = "okay";
++	nvmem-cells = <&precal_art_1000>, <&macaddr_sysinfo_50 2>;
++	nvmem-cell-names = "pre-calibration", "mac-address";
++};
++
++&wifi1 {
++	status = "okay";
++	nvmem-cells = <&precal_art_5000>, <&macaddr_sysinfo_50 10>;
++	nvmem-cell-names = "pre-calibration", "mac-address";
++};
+diff --git a/target/linux/ipq40xx/image/generic.mk b/target/linux/ipq40xx/image/generic.mk
+index d1ce7a6..59edfdb 100644
+--- a/target/linux/ipq40xx/image/generic.mk
++++ b/target/linux/ipq40xx/image/generic.mk
+@@ -1207,6 +1207,18 @@ define Device/skspruce_wia3300-20
+ endef
+ TARGET_DEVICES +=skspruce_wia3300-20
+ 
++define Device/sonicwall_sonicwave-231c
++	$(call Device/FitImage)
++	DEVICE_VENDOR := SonicWall
++	DEVICE_MODEL := SonicWave 231c
++	SOC := qcom-ipq4029
++	BLOCKSIZE := 128k
++	PAGESIZE := 2048
++	KERNEL_SIZE := 7936k
++	DEVICE_PACKAGES := ath10k-firmware-qca9887-ct
++endef
++TARGET_DEVICES += sonicwall_sonicwave-231c
++
+ define Device/sony_ncp-hg100-cellular
+ 	$(call Device/FitImage)
+ 	DEVICE_VENDOR := Sony

@@ -1,0 +1,10 @@
+# Flash backups and serial logs hold serial numbers, MAC addresses and codes. Never commit them.
+/backup/*
+!/backup/.gitkeep
+/logs/*
+!/logs/.gitkeep
+/release/
+serial/.venv/
+serial/serial.sock*
+__pycache__/
+flash/last-load.log
