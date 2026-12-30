@@ -72,6 +72,10 @@ Set the country code for where you are before turning Wi-Fi on.
 Use `sonicwave-231c-sysupgrade.bin` from the Releases page in LuCI, under System > Backup / Flash Firmware.
 Official OpenWrt images do not support this board.
 
+## Automatic builds
+Every Monday, GitHub Actions checks for a newer OpenWrt 25.12.x release. If there is one, it builds it with the port's
+patch and saves a draft release for testing. Releases are only published by hand.
+
 ## Build it yourself
 The firmware is OpenWrt [v25.12.7](https://github.com/openwrt/openwrt/tree/v25.12.7) plus the patch in `openwrt/`:
 
